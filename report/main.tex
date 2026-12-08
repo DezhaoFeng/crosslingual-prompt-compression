@@ -1,0 +1,336 @@
+\documentclass[11pt]{article}
+\usepackage[final]{acl}
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{inconsolata}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{pifont}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+
+\usepackage{iftex}
+\ifXeTeX
+  % Local XeTeX/Tectonic build: build.sh copies simsun.ttc next to this file.
+  \usepackage{xeCJK}
+  \setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold,
+    ItalicFont=*-italic, BoldItalicFont=*-bolditalic]  % Times clone, as in the ACL style
+  \setCJKmainfont{simsun.ttc}
+  \newcommand{\zh}[1]{#1}
+\else
+  % pdfLaTeX (Overleaf default).
+  \usepackage{CJKutf8}
+  \newcommand{\zh}[1]{\begin{CJK*}{UTF8}{gbsn}#1\end{CJK*}}
+\fi
+% Writing aid: delete this macro and every \todo before submission (grep "\\todo").
+\newcommand{\todo}[1]{{\color{red}\textbf{[TODO: #1]}}}
+
+\title{Is It the Data? Reducing the Cross-Lingual Gap in\\Extractive Prompt Compression with Target-Language Supervision}
+
+\author{Dezhao Feng \\
+  Simon Fraser University \\
+  \texttt{dfa54@sfu.ca} \And
+  Jiehuan Zhao \\
+  Simon Fraser University \\
+  \texttt{jza396@sfu.ca} \And
+  Jonathan Yang \\
+  Simon Fraser University \\
+  \texttt{sya171@sfu.ca}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Extractive prompt compressors such as LLMLingua-2 are trained on English, and a recent audit found that they lose most of their downstream utility in other languages. The audit attributes this to the English-only supervision, but its evidence is correlational. We test the claim directly for Chinese. We distill word-deletion labels for 1,567 Wikipedia chunks per language from an LLM teacher, continue training the released compressor (M0) on Chinese labels (M1) or on an equal amount of English labels from the same teacher (M4), and evaluate on Belebele with a fixed reader. Two findings stand out. First, part of the Chinese failure is not the model at all: the official inference code treats unspaced Chinese clauses as single words, and replacing it with our segmentation and exact-budget inference raises Chinese accuracy at one-third retention from 0.533 to 0.658. Second, with inference fixed, Chinese supervision improves Chinese accuracy by $+5.6$ points [$+2.4$, $+8.7$], while the matched English control does not significantly help; the difference between the two gains is $+4.2$ points [$+0.9$, $+7.5$].
+\todo{Optional: one closing sentence with the main takeaway.}
+\end{abstract}
+
+% ===================================================================
+% REQUIRED: what aspect of the task you chose to improve, and why.
+\section{Introduction}
+Prompt compression shortens long contexts before they reach a large language model (LLM), cutting inference cost. Extractive compressors keep a subset of the input words; LLMLingua-2 \citep{pan-etal-2024-llmlingua} does this with an XLM-RoBERTa \citep{conneau-etal-2020-unsupervised} token classifier trained on GPT-4 deletion labels for English meeting transcripts. Speakers of non-English languages already pay more tokens for the same content \citep{petrov-etal-2023-tokenizers}, so they would benefit most from compression, yet \citet{lukauskas-2026-lost} finds that at one-third retention compressors keep over half of the downstream utility in English but little or none in Chinese or Lithuanian.
+
+\citet{lukauskas-2026-lost} hypothesizes that this gap ``tracks compression supervision data, not architecture''. We test that hypothesis by intervention: we add a small amount of target-language supervision and compare it with an equal amount of extra English supervision from the same teacher and corpus. Our hypotheses, fixed before evaluation, are \textbf{H1}: Chinese supervision (M1) improves Chinese accuracy over M0; and \textbf{H2}: this gain exceeds the gain from the matched English control (M4).
+
+\textbf{Contributions.} (1) The official inference path fails on unspaced Chinese for a reason unrelated to supervision: with our segmentation and exact-budget inference, M0's Chinese utility $U$ rises from 0.02 to 0.36. (2) Even after that fix, a significant English--Chinese gap remains for M0. (3) Both H1 and H2 are supported at the pre-specified primary rate $\rho = 0.33$. (4) M1 keeps more punctuation and qualifiers than M0 and uses fewer reader tokens at the same word budget.
+\section{Related Work}
+LLMLingua \citep{jiang-etal-2023-llmlingua} and Selective Context \citep{li-etal-2023-compressing} prune tokens by the perplexity of a small language model. LLMLingua-2 \citep{pan-etal-2024-llmlingua} instead distills word-level keep/drop labels from GPT-4 and trains a bidirectional token classifier; it reports zero-shot results on Chinese but trains only on English.
+
+The closest work is the audit of \citet{lukauskas-2026-lost}, which evaluates extractive compressors on Belebele \citep{bandarkar-etal-2024-belebele} in ten languages. It finds large non-English losses that do not follow tokenizer premium, and observes that English-trained compressors show the gap while one multilingually trained compressor does not. That comparison varies many factors at once (training data, teacher, domain, model). Our work is an interventional test of the same hypothesis: we hold the base model, teacher, corpus type, and training budget fixed and vary the language of the supervision. The two languages still differ in document content, supervised token counts, and label distributions, so the comparison isolates target-language supervision only up to these differences.
+
+% ===================================================================
+% REQUIRED: algorithms / ML models, clear math notation and diagrams.
+\section{Approach}
+\label{sec:approach}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=4mm and 5mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum height=9mm, inner sep=3pt},
+  ours/.style={box, fill=blue!10},
+  ext/.style={box, fill=gray!15, dashed},
+  data/.style={box, draw=none, font=\footnotesize\itshape},
+  arr/.style={->, >=stealth, thick}]
+% row 1: label distillation
+\node[data] (wiki) {Wikipedia\\chunks (en/zh)};
+\node[ours, right=of wiki] (filter) {sampling, chunking\\contamination filter};
+\node[ext, right=of filter] (teacher) {LLM teacher\\(DeepSeek Flash)\\deletion-only};
+\node[ours, right=of teacher] (align) {jieba segmentation\\+ word aligner};
+\node[data, right=of align] (labels) {word labels\\$y_i \in \{0,1\}$};
+% row 2: training and evaluation
+\node[ext, below=8mm of wiki] (m0) {M0 (released\\LLMLingua-2)};
+\node[ours, right=9mm of m0] (train) {student training\\$\mathcal{L}(\theta)$, Eq.~\ref{eq:loss}};
+\node[ours, right=11mm of train] (b2) {B2 inference\\top-$\lceil\rho n\rceil$ words};
+\node[ext, right=7mm of b2] (reader) {reader\\Qwen2.5-7B};
+\node[ours, right=7mm of reader] (eval) {accuracy, $U$\\paired bootstrap};
+\draw[arr] (wiki) -- (filter);
+\draw[arr] (filter) -- (teacher);
+\draw[arr] (teacher) -- (align);
+\draw[arr] (align) -- (labels);
+\draw[arr] (labels.south) |- ++(0,-3.5mm) -| (train.north);
+\draw[arr] (m0) -- node[above, font=\scriptsize]{init} (train);
+\draw[arr] (train) -- node[above, font=\scriptsize]{M1/M4} (b2);
+\draw[arr] (b2) -- (reader);
+\draw[arr] (reader) -- (eval);
+\end{tikzpicture}
+\caption{Pipeline. Solid blue boxes are code we wrote; dashed grey boxes are external models. The same jieba segmentation is used for labeling, training, and B2 inference. Belebele is used only at the reader stage.}
+\label{fig:pipeline}
+\end{figure*}
+
+Figure~\ref{fig:pipeline} gives an overview.
+
+\textbf{Compressor.} Each word $w_i$ of a context $x = (w_1,\dots,w_n)$ has a label $y_i \in \{0,1\}$ (drop/keep). A token classifier $f_\theta$ is trained with cross-entropy over the body sub-word tokens; special tokens and padding are masked out (label $-100$). Each sub-word token inherits the label of its word.
+For a mini-batch $\mathcal{B}$, let $T(x)$ be the body sub-word positions of $x$ and $w(t)$ the word containing position $t$. With $N_{\mathcal{B}} = \sum_{x \in \mathcal{B}} |T(x)|$, the loss is the token-level cross-entropy
+\begin{equation}
+\mathcal{L}(\theta) = -\frac{1}{N_{\mathcal{B}}} \sum_{x \in \mathcal{B}} \sum_{t \in T(x)} \log p_\theta\big(y_{w(t)} \mid x, t\big),
+\label{eq:loss}
+\end{equation}
+averaged over gradient-accumulation steps.
+
+\textbf{Label distillation.} An LLM teacher is asked to compress a Wikipedia chunk to about one third of its words by deletion only (no paraphrase, reordering, or added words), using the LLMLingua-2 instruction plus one deletion-only example in the same language. An aligner maps the teacher output back to the original words to obtain $y_i$. A sample is \emph{usable} if generation ends normally and the output passes either strict whole-word deletion alignment or our relaxed alignment rules, fixed before full distillation. The relaxed rules ignore case, width, and quote style, and allow a limited number of differing characters (at most $\max(5, \lfloor 0.01L \rfloor)$ for an output of $L$ normalized characters, and none for outputs under 100 characters); most usable samples pass under these rules (1,280 of 1,567 in Chinese, 1,148 of 1,623 in English). Labels are always projected back to the original words, so teacher edits never enter the training text. We keep all usable samples instead of the proposal's percentile filters.
+
+\textbf{Chinese segmentation.} LLMLingua-2 finds word boundaries from XLM-R's whitespace marker. Chinese has no spaces, so whole clauses become single ``words''. We insert spaces with jieba before XLM-R tokenization and use the same segmentation for labeling, training, and inference.
+
+\textbf{Inference with exact budget (hereafter B2).} For a passage with $n$ non-whitespace words, we average $p_\theta(\text{keep})$ over each word's sub-words and keep the top $k = \lceil \rho n \rceil$ words in their original order (ties broken by position). M0, M1, M4, and the random baseline therefore keep exactly the same number of words, so differences among them come only from \emph{which} words are kept.
+
+% ===================================================================
+\section{Experiments}
+
+% REQUIRED: what data, how used, anything interesting about it.
+\subsection{Data}
+\textbf{Training data.} We stream-sample Wikipedia (2023-11-01 dump) with a fixed seed, take the first chunk of each document (up to 512 GPT-4 tokens and 510 XLM-R tokens, packed by whole sentences), and split train/dev by document hash. For Chinese we first strip MediaWiki language-conversion markup (\texttt{-\{\ldots\}-}), which we found leaking into early samples, then convert to Simplified script. Because Belebele passages come from FLORES-200 \citep{nllb-2022}, we drop any chunk sharing a character $n$-gram with a Belebele passage (50 characters for English, 20 for Chinese); no chunk was removed.
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{English} & \multicolumn{2}{c}{Chinese} \\
+ & train & dev & train & dev \\
+\midrule
+Teacher outputs & 1,900 & 400 & 2,700 & 600 \\
+Usable & 1,623 & 360 & 1,567 & 338 \\
+Used (matched $N$) & 1,567 & 338 & 1,567 & 338 \\
+\midrule
+Usable rate & 85\% & 90\% & 58\% & 56\% \\
+Mean word keep rate & 0.68 & 0.68 & 0.72 & 0.71 \\
+Punct.\ share of deletions & 3.5\% & 3.3\% & 28.0\% & 30.4\% \\
+\bottomrule
+\end{tabular}
+\caption{Label distillation. Teacher calls run in fixed batches in stream order until the usable target is reached; both languages then use the same number $N$ of samples.}
+\label{tab:data}
+\end{table}
+
+\textbf{Labels.} Table~\ref{tab:data} summarizes distillation. Chinese is clearly harder for the teacher: only 58\% of outputs are usable, against 85\% for English. The rejected Chinese outputs mostly delete \emph{parts} of a jieba word (e.g.\ \zh{中国人民解放军} $\to$ \zh{解放军}), add characters in a classical style, or substitute punctuation. Rejected outputs were also more compressed than accepted ones, so the surviving Chinese labels are somewhat conservative (keep rate 0.72 vs.\ 0.68). In both languages the teacher keeps far more than the requested one third; we did not filter on this. Chinese labels also delete far more punctuation (28\% vs.\ 3.5\% of deleted words), so the two languages' supervision is not fully symmetric.
+Figure~\ref{fig:labels} breaks down the outcomes and the resulting label statistics.
+
+% OPTIONAL FIGURE (fig5): delete this block to drop it.
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig5_distillation_label_bias.png}
+\caption{Label distillation. (A) Outcome of each teacher output: strict and relaxed alignment are usable, the rest are rejected. Chinese has far fewer strict passes and many more uncertain or boundary rejections. (B) Mean word keep rate (p10--p90 bars) and the share of punctuation among deleted words for the samples used in training.}
+\label{fig:labels}
+\end{figure*}
+
+\textbf{Label audit.} Before full distillation, we audited 100 consecutive Chinese training chunks: an LLM pre-review of all 59 usable samples, followed by native-speaker review of excerpts from 10 flagged or sampled outputs. Within the reviewed material we found no alignment or segmentation errors. Two samples lose meaning because the teacher dropped a qualifier (e.g.\ \zh{抗日战争爆发后} $\to$ \zh{抗日战争后}); under our rules they remain in the training set.
+
+\textbf{Evaluation data.} Belebele \texttt{eng\_Latn} and \texttt{zho\_Hans}: 900 four-way multiple-choice questions over 488 passages per language. Only the passage is compressed, never the question or options. Belebele is used only as a test set.
+
+% REQUIRED: what code you used, what you wrote, which code is NOT yours.
+\subsection{Implementation}
+\textbf{Written by us:} Wikipedia sampling and chunking, the contamination filter, the teacher runner and batch controller, the language-aware word aligner and segmentation module (jieba for Chinese), label export, the student training script, the B2 compression and random baseline, the reader harness, the bootstrap evaluation, and plotting (16 Python modules with 216 unit tests).
+
+\textbf{Taken from elsewhere:} the released M0 checkpoint and the \texttt{llmlingua} package (used for the M0-orig diagnostic); Hugging Face \texttt{transformers} and \texttt{datasets}; jieba, OpenCC, and tiktoken. The teacher instruction follows LLMLingua-2. We did not reuse homework code.
+
+\textbf{Teacher.} DeepSeek Flash through its API (temperature 0, thinking disabled, max 1,024 output tokens), our final deletion-only prompt (v4). Full distillation used about 4.1M input and 1.3M output tokens; three requests were retried after network errors.
+
+\textbf{Reader.} We fixed the candidate order before the capability check: Qwen2.5-7B-Instruct first, DeepSeek Flash second. Qwen2.5-7B runs locally in BF16 and is scored deterministically by the next-token logits of \texttt{A}--\texttt{D} under its chat template. It passed the check on the first 100 questions per language (full $-$ none $= +37$ points in English, $+38$ in Chinese), so it is the only reader. It also comes from a different model family than the teacher.
+
+\textbf{Training.} M1 and M4 use the same training script and hyperparameters: 8-bit AdamW with learning rate $2\times10^{-5}$, weight decay 0.01, 6\% warmup, batch size 2 with gradient accumulation 4 (effective 8), maximum sequence length 512, and FP16 mixed-precision training. Both models were trained for 3 epochs (588 optimization steps), with dev evaluation at steps 0, 196, 392, and 588. We selected the checkpoint with the lowest dev loss: step 392 for M1 (dev loss 0.2840, keep-F1 0.9180) and step 588 for M4 (dev loss 0.1130, keep-F1 0.9729). Wall-clock training time was not recorded. One pass over the training data contains 665,689 supervised XLM-R tokens for Chinese and 705,027 for English (excluding special tokens and padding). All training and evaluation ran on one RTX~4090 (24\,GB) in the SFU CSIL lab. In the reader capability pilot, the reader answered about 35 questions per second.
+\todo{Confirm with Jiehuan that these values come from the actual run logs (run\_config.json / metrics.jsonl), not script defaults; add wall-clock time if available.}
+
+% REQUIRED: evaluation approach and metrics.
+\subsection{Evaluation}
+We report raw accuracy and normalized context utilization
+\begin{equation}
+U = \frac{\mathrm{acc}_{\rho} - \mathrm{acc}_{\varnothing}}{\mathrm{acc}_{\text{full}} - \mathrm{acc}_{\varnothing}},
+\end{equation}
+where $\varnothing$ is the no-passage condition. The hypothesis contrasts on Chinese accuracy are
+\begin{align}
+\Delta_{\text{H1}} &= \mathrm{acc}(M_1) - \mathrm{acc}(M_0),\\
+\Delta_{\text{H2}} &= \Delta_{\text{H1}} - [\mathrm{acc}(M_4) - \mathrm{acc}(M_0)].
+\end{align}
+95\% confidence intervals come from 10,000 paired bootstrap resamples over passages (questions on one passage share its compression; all models share the resampling indices). We evaluate at target retention $\rho \in \{0.5, 0.33, 0.2\}$; $\rho = 0.33$ is the pre-specified primary rate. These CIs are conditional on the trained models and do not include training-seed variance.
+
+% REQUIRED: methods being compared.
+\subsection{Methods Compared}
+All students start from the released English checkpoint M0 (\texttt{llmlingua-2-xlm-}\allowbreak\texttt{roberta-large-}\allowbreak\texttt{meetingbank}). (We retain our proposal's numbering, where M2/M3 were Swahili models moved to stretch goals.)
+\begin{itemize}\setlength\itemsep{0pt}
+  \item \textbf{M1}: M0 trained further on 1,567 Chinese chunks.
+  \item \textbf{M4 (control)}: M0 trained further on 1,567 English chunks from the same teacher, prompt, and corpus, with identical hyperparameters and steps.
+\end{itemize}
+Checkpoints are selected on a held-out Wikipedia dev split in the model's own language (338 chunks), never on Belebele.
+
+\textbf{Baselines.} \textit{full} (uncompressed passage), \textit{none} (no passage), \textit{random} (budget-matched random word deletion with a fixed per-passage seed), \textit{M0} with our B2 inference, and \textit{M0-orig}, the official \texttt{PromptCompressor} at the same rate, as a diagnostic.
+% REQUIRED: detailed comparison + analysis; did you beat the baseline, why / why not.
+\subsection{Results}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/fig1_rate_accuracy_curves.pdf}
+\caption{Belebele accuracy (top) and normalized utility $U$ (bottom) versus target word retention $\rho$, with 95\% paired bootstrap CIs. Shaded: the pre-specified primary rate $\rho=0.33$.}
+\label{fig:curves}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+ & \multicolumn{2}{c}{English} & \multicolumn{2}{c}{Chinese} \\
+Method & Acc & $U$ & Acc & $U$ \\
+\midrule
+full & .921 & 1 & .892 & 1 \\
+none & .559 & 0 & .528 & 0 \\
+random & .559 & .00 & .527 & .00 \\
+M0-orig & .707 & .41 & .533 & .02 \\
+M0 & .751 & .53 & .658 & .36 \\
+M4 (en) & .750 & .53 & .671 & .39 \\
+M1 (zh) & .743 & .51 & \textbf{.713} & \textbf{.51} \\
+\bottomrule
+\end{tabular}
+\caption{Belebele results at the primary rate $\rho = 0.33$. Accuracy CIs are about $\pm 0.03$ (Figure~\ref{fig:curves}).}
+\label{tab:main}
+\end{table}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Contrast & $\rho=0.5$ & $\rho=0.33$ & $\rho=0.2$ \\
+\midrule
+$\Delta_{\text{H1}}$ & $+2.7^{*}$ & $\mathbf{+5.6}^{*}$ & $+6.2^{*}$ \\
+ & {\scriptsize [0.2, 5.2]} & {\scriptsize [2.4, 8.7]} & {\scriptsize [3.2, 9.3]} \\
+M4 $-$ M0 (zh) & $+2.0$ & $+1.3$ & $+2.7$ \\
+ & {\scriptsize [$-$0.6, 4.5]} & {\scriptsize [$-$1.3, 4.0]} & {\scriptsize [$-$0.2, 5.5]} \\
+$\Delta_{\text{H2}}$ & $+0.7$ & $\mathbf{+4.2}^{*}$ & $+3.6^{*}$ \\
+ & {\scriptsize [$-$1.8, 3.1]} & {\scriptsize [0.9, 7.5]} & {\scriptsize [0.3, 6.8]} \\
+\midrule
+Gap en$-$zh, M0 & $+5.3^{*}$ & $+9.3^{*}$ & $+10.3^{*}$ \\
+Gap en$-$zh, M4 & $+5.7^{*}$ & $+7.9^{*}$ & $+6.4^{*}$ \\
+Gap en$-$zh, M1 & $+7.0^{*}$ & $+3.0$ & $+4.9^{*}$ \\
+\midrule
+M1 $-$ M0 (en) & $+4.3^{*}$ & $-0.8$ & $+0.8$ \\
+\bottomrule
+\end{tabular}
+\caption{Contrasts in accuracy points. 95\% paired bootstrap CIs are shown for the first three rows; $^{*}$: CI excludes 0. $\rho=0.33$ is the pre-specified primary analysis; the other rates are secondary and not corrected for multiple comparisons.}
+\label{tab:hyp}
+\end{table}
+
+\textbf{Inference matters before training does.} The official compressor (M0-orig) collapses on Chinese: its achieved word retention averages 0.22 at $\rho=0.33$, it deletes 6 passages entirely (38 at $\rho=0.2$), and its Chinese accuracy (0.533) is indistinguishable from \textit{none} and \textit{random} (Table~\ref{tab:main}). With the same weights, our inference path (jieba segmentation, exact word budget, and XLM-R's own boundary tokens) raises Chinese accuracy to 0.658 ($U$: 0.02 $\to$ 0.36). We therefore compare M0, M1, and M4 only under the same B2 inference, so that the inference fix is not counted as a supervision gain. Even so, M0 has a significant English--Chinese gap of 9.3 points at $\rho=0.33$.
+Figure~\ref{fig:retention}A shows the retention failure directly.
+
+% OPTIONAL FIGURE (fig2): delete this block to drop it.
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig2_g0_retention_diagnostics.png}
+\caption{Retention diagnostics on Belebele. (A) Achieved word retention (mean and p10--p90) of the official compressor (M0-orig) and our B2 inference against the target $\rho$; red notes count Chinese passages from which M0-orig deleted every word. (B) Share of reader tokens kept at each word budget; at the same word budget, M1's Chinese output uses fewer reader tokens than M0 or M4.}
+\label{fig:retention}
+\end{figure*}
+
+\textbf{H1 and H2 are supported.} At $\rho=0.33$, M1 raises Chinese accuracy from 0.658 to 0.713 ($\Delta_{\text{H1}} = +5.6$ percentage points, CI [2.4, 8.7]), and the gain is significant at all three rates (Table~\ref{tab:hyp}). The English control M4 does not significantly improve Chinese at any rate, and $\Delta_{\text{H2}} = +4.2$ [0.9, 7.5] percentage points at the primary rate. Because M1 and M4 share the base model, teacher, corpus type, and training budget, this supports the supervision-language explanation of \citet{lukauskas-2026-lost} for Chinese, although the two training sets also differ in content, token counts, and label distributions. At $\rho=0.5$, however, H2 is not significant: with half the words kept, extra English-language training on Wikipedia helps nearly as much.
+Figure~\ref{fig:forest} shows all contrasts with their intervals.
+
+% OPTIONAL FIGURE (fig3): delete this block to drop it. It repeats Table 3.
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig3_hypothesis_forest_plot.pdf}
+\caption{All contrasts of Table~\ref{tab:hyp} with 95\% paired bootstrap CIs (accuracy difference, not points). Shaded rows: the primary rate $\rho=0.33$. ``G7 En check'' is the change in English accuracy.}
+\label{fig:forest}
+\end{figure}
+
+\textbf{The gap shrinks, but we cannot say it closes.} At $\rho=0.33$ the English--Chinese gap drops from 9.3 points (M0) to 3.0 (M1); the change is $-6.3$ [$-10.1$, $-2.6$]. The reduction is driven mainly by Chinese gains; the English change is small and not significant ($-0.8$ points, [$-2.9$, $1.4$]). The remaining 3.0-point gap is not significant, but its CI reaches $+6.2$, so a real gap may remain. At $\rho=0.5$ the point estimate of the gap is larger for M1 than for M0 (7.0 vs.\ 5.3; change CI [$-1.5$, $4.9$]), because M1 also improves English by 4.3 points.
+
+\textbf{What M1 changed.} We grouped deleted Chinese words by category at $\rho=0.33$. M1 deletes less punctuation than M0 (67\% vs.\ 91\% of punctuation tokens) and keeps 173 of 918 qualifiers and negations (e.g.\ \zh{不}, \zh{可能}, \zh{超过}) against 59 for M0 and 78 for M4 (Figure~\ref{fig:categories}). It instead deletes more function words and multi-character content words. Despite the larger share of punctuation deletions in its training labels, M1 did not learn to simply drop punctuation. As a side effect, at the same word budget M1's output uses 41\% of the original reader tokens, against 44\% for M0 and 46\% for M4.
+% OPTIONAL FIGURE (fig4): delete this block to drop it.
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig4_deleted_word_categories.png}
+\caption{Deleted words by category at $\rho=0.33$. (A) Composition of all deleted words. (B) Fraction of each category that is deleted; the dashed line is the target drop rate $1-\rho$. M1 deletes less punctuation and fewer qualifiers than M0 and M4, and more numbers and other content words.}
+\label{fig:categories}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{@{}l p{0.70\textwidth} c@{}}
+\toprule
+\multicolumn{3}{@{}p{0.97\textwidth}@{}}{\textbf{(a) M1 helps.} Q: \zh{以下哪项描述了通用语？} (Which describes a lingua franca?) \quad Gold: D \zh{逐步形成的} (evolved gradually); C \zh{构造的} (constructed)} \\
+\midrule
+Original & \zh{辅助语言是为了便于语言不相通的人群交流而创造的人工语言或构造语言。 他们不同于通用语。通用语是一种自然的或逐步形成的语言，……} & \\
+M0 & \zh{语言交流人工构造语言通用语语是自然逐步形成语言语言使用者交流主要手段} & C \ding{55} \\
+M1 & \zh{辅助语言交流人工构造。不同于通用语。通用自然逐步形成主要手段。} & D \ding{51} \\
+\midrule
+\multicolumn{3}{@{}p{0.97\textwidth}@{}}{\textbf{(b) M1 hurts.} Q: \zh{选择从哪个池中移除新的基因变异？} (From which pool does selection remove variation?) \quad Gold: D \zh{显性} (dominant)} \\
+\midrule
+Original & \zh{二十世纪的研究表明，基因变异有两种库：显性和隐性。 突变会添加新的基因变异，而选择则会从表达的基因变异池中把变异移除。……} & \\
+M0 & \zh{研究基因变异库显性隐性 突变基因变异选择变异移除分离重组变异一代库变动} & D \ding{51} \\
+M1 & \zh{二十世纪研究基因变异库隐性。 突变添加选择移除。分离重组每一代变动。} & A \ding{55} \\
+\bottomrule
+\end{tabular}
+\caption{Chinese Belebele examples at $\rho=0.33$ (all models keep the same number of words). Last column: reader prediction. (a) M0 deletes all punctuation and \zh{不同于} (``differs from''), so ``constructed'' appears to describe the lingua franca. (b) M1 drops the answer-bearing word \zh{显性} (``dominant'') and keeps only its contrast \zh{隐性} (``recessive'').}
+\label{tab:examples}
+\end{table*}
+
+\textbf{Error analysis.} Comparing M1 with M0 on the 900 Chinese questions at $\rho=0.33$, 130 questions flip from wrong to right and 80 from right to wrong; the net 50 questions are the $+5.6$-point gain. Training thus changes many individual decisions, and the gain is a net effect, not a uniform improvement. We read the shortest passages among the 86 questions that only M1 answers correctly and the 80 that M1 newly gets wrong. In the first group, a recurring pattern is that M0's output is a run of content words with no sentence boundaries, so the reader cannot tell which entity a phrase belongs to; M1 keeps the sentence-final \zh{。} and short relational words such as \zh{不同于} (``differs from'') or the negation in \zh{不会发布预警} (``will not issue a warning''), which resolve this (Table~\ref{tab:examples}a). This matches the category counts above: M1 deletes less punctuation and more qualifiers survive. In the second group, M1 often spends its budget on these structural words and drops a content word that the question hinges on, such as a number's context or one side of a contrast (Table~\ref{tab:examples}b). These observations are qualitative; we did not annotate the error types systematically.
+
+% ===================================================================
+% REQUIRED: what you learned, what could be fixed, what's unfinished but useful.
+\section{Conclusion}
+For Chinese, our answer to ``is it the data?'' is largely yes, but only after the inference path is fixed. Part of the original Chinese failure came from the official inference path, which treats unspaced clauses as single words, not from the compressor's weights ($U$: 0.02 $\to$ 0.36 with the same weights). Once all models share the same segmentation and exact word budget, 1,567 Chinese training chunks raise Chinese accuracy by 5.6 points at one-third retention, while the same amount of extra English data from the same teacher does not significantly help. The English--Chinese gap shrinks from 9.3 to 3.0 points, but we cannot rule out that a real gap remains, and at $\rho=0.5$ the language of the supervision matters less.
+
+\textbf{Lessons.} (1) \emph{Check the inference path before blaming the model.} Without the M0-orig diagnostic, the segmentation failure would have been counted as a supervision effect. (2) \emph{A matched control changes the conclusion.} Extra English training alone moves Chinese accuracy by 1.3 points; without M4, all of M1's gain could have been credited to the language of the data. (3) \emph{The teacher, not the student, was the bottleneck.} Local teachers, including Qwen3-14B with constrained decoding, failed our pilot criteria; no teacher compressed Swahili reliably, so Swahili was dropped; and only 58\% of Chinese outputs from the API teacher were usable, which biases Chinese labels toward conservative deletion. (4) \emph{Small data bugs matter in non-English text.} MediaWiki conversion markup in Chinese Wikipedia and a zero-width space in one Belebele passage both broke segmentation until fixed. Fixing the reader order and primary analysis before the reader check, and freezing the evaluation harness before training, kept these changes from influencing the hypothesis tests.
+
+\textbf{Limitations and future work.} Each model was trained with a single seed, so seed variance is not in our CIs; we use one reader (Qwen2.5-7B); the teacher-on-Belebele reference baseline is missing; a draft-and-verify labeling scheme, where the teacher judges keep/drop per existing word, could reduce alignment-related rejections and the associated selection bias; and Swahili or other low-resource languages, including languages unseen in training, remain untested.
+
+% ===================================================================
+% REQUIRED: each member's contributions.
+\section*{Breakdown of Contributions}
+Contributions follow the commit history of our repository.
+\textbf{Dezhao Feng:} data and labeling pipeline: Wikipedia sampling and chunking (\texttt{sample\_wiki.py}), the Belebele contamination filter (\texttt{contamination.py}, \texttt{scan\_contamination.py}), jieba segmentation and the word aligner (\texttt{segment.py}, \texttt{align.py}), the teacher runners and batched distillation (\texttt{run\_teacher.py}, \texttt{constrained.py}, \texttt{distill\_full.py}), label export, the teacher pilots, the Chinese label audit, and the decision log.
+\textbf{Jiehuan Zhao:} student training (\texttt{train\_student.py}) and training of M1 and M4.
+\textbf{Jonathan Yang:} evaluation: B2 compression and the random baseline (\texttt{compress.py}), the reader harness and capability check (\texttt{run\_reader.py}), the bootstrap analysis (\texttt{evaluate.py}), the results write-up, and the figures (\texttt{plot\_results.py}).
+Each member wrote the tests for their own modules. All members shared the writing.
+
+\bibliography{custom}
+
+\end{document}
