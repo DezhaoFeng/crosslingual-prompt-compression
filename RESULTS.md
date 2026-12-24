@@ -133,9 +133,9 @@ A natural concern was whether `M1` would merely learn to delete Chinese punctuat
 1. **`M1` Preserves Structural Punctuation Rather Than Indiscriminately Deleting It**:
    * At $\rho = 0.33$, baseline `M0` deletes **`91.4%`** of all Chinese punctuation (`21.7%` of all deletions), collapsing clauses into unpunctuated run-on strings.
    * `M1` reduces the Chinese punctuation deletion rate to **`67.4%`** (`16.0%` of all deletions, preserving 1,643 more clause boundaries than `M0`). Because the teacher deleted redundant intra-clause pauses while keeping sentence-ending punctuation, `M1` learned *which* punctuation marks carry structural value.
-2. **`M1` Preserves +66% More Qualifiers, Modals, and Negations**:
-   * Out of 918 Chinese qualifiers and negations (*不, 未, 可能, 超过, 通常, 爆发*, etc.), `M0` keeps only 104 (`88.7%` deleted) and `M4` keeps only 78 (`91.5%` deleted).
-   * `M1` retains **173** qualifiers/negations (**+66% more than `M0` and +122% more than `M4`**), directly mitigating the scope- and negation-loss errors identified in our G5 audit.
+2. **`M1` Preserves Nearly 3x as Many Qualifiers, Modals, and Negations**:
+   * Out of 918 Chinese qualifiers and negations (*不, 未, 可能, 超过, 通常, 爆发*, etc.), `M0` keeps only 59 (`93.6%` deleted) and `M4` keeps only 78 (`91.5%` deleted).
+   * `M1` retains **173** qualifiers/negations (**+193% more than `M0` and +122% more than `M4`**), directly mitigating the scope- and negation-loss errors identified in our G5 audit.
 3. **Near-Complete Function-Word Pruning & Shorter Content-Word Selection Yield a Reader-Token Efficiency Bonus**:
    * `M1` prunes **`99.3%`** of Chinese function words (`7,752 / 7,804`) and is more selective among multi-character content words (`56.9%` deleted vs. `50.8%` for `M0`).
    * As a result, at the exact same 33.64% word retention budget, **`M1` consumes fewer Qwen2.5 Reader tokens (`41.4%`) than both `M0` (`44.3%`) and `M4` (`46.3%`)**—delivering +5.56 percentage points higher accuracy while saving an additional 3–5 percentage points of downstream LLM tokens.
